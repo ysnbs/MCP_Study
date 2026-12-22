@@ -42,6 +42,17 @@ QUIZ_INSTRUCTIONS = (
     "Then call create_quiz with kind='{kind}'. Do NOT show the answers to the student."
 )
 
+QUIZ_3_OFFER = (
+    "Lesson 3 finished. Test 3 is OPTIONAL: ask the student if they want to take it.\n"
+    "- If YES: write exactly {n} multiple-choice questions based ONLY on the uploaded course text "
+    "(not on the '[Beyond the course]' parts). Focus on the course's demonstrations (proofs, derivations, "
+    "worked steps: e.g. 'what justifies this step?', 'what comes next?', 'which hypothesis is used here?') "
+    "and on its precise details (exact definitions, conditions, special cases, formulas, numbers). "
+    "Each question has 4 options and a single right answer, plus a short 'explanation'. "
+    "Then call create_quiz with kind='quiz_3'. Do NOT show the answers to the student.\n"
+    "- If NO: go straight to exam practice. Ask for the professor's past exams and call correct_exam."
+)
+
 EXAM_INSTRUCTIONS = (
     "This is a real exam from the student's professor.\n"
     "1. CORRECT IT: solve every question step by step, with the method and the final answer, "

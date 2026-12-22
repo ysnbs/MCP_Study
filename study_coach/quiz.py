@@ -3,7 +3,7 @@
 LETTERS = "ABCD"
 PASS_MARK = 0.7  # 70% to pass a test
 
-QUIZ_SIZES = {"placement": 5, "quiz_1": 30, "quiz_2": 30}
+QUIZ_SIZES = {"placement": 5, "quiz_1": 30, "quiz_2": 30, "quiz_3": 30}  # quiz_3 is optional
 
 
 def validate_questions(kind: str, questions: list[dict]) -> None:

@@ -79,7 +79,8 @@ def list_courses() -> str:
 @study_tool
 def create_quiz(course_id: str, kind: str, questions: list[Question]) -> str:
     """Save a quiz and get the version to show the student (without answers).
-    kind: 'placement' (5 questions), 'quiz_1' (30 questions, after lesson 1) or 'quiz_2' (30 questions, after lesson 2)."""
+    kind: 'placement' (5 questions), 'quiz_1' (30 questions, after lesson 1), 'quiz_2' (30 questions, after lesson 2)
+    or 'quiz_3' (30 questions, optional, after lesson 3: the course's demonstrations and details)."""
     course = storage.load(course_id)
     data = [q.model_dump() for q in questions]
     quiz.validate_questions(kind, data)
@@ -88,6 +89,8 @@ def create_quiz(course_id: str, kind: str, questions: list[Question]) -> str:
         raise ValueError("Find the student's level first (placement quiz or set_student_level).")
     if kind == "quiz_2" and not course["quiz_1_passed"]:
         raise ValueError("The student must pass quiz_1 before taking quiz_2.")
+    if kind == "quiz_3" and not course["quiz_2_passed"]:
+        raise ValueError("Test 3 unlocks with lesson 3, after the student passes quiz_2.")
 
     course["pending_quiz"] = {"kind": kind, "questions": data}
     storage.save(course)
@@ -128,6 +131,19 @@ def grade_quiz(course_id: str, answers: list[str]) -> str:
         storage.save(course)
         return f"{summary}\n{next_step}\n\n{corrections}"
 
+    if kind == "quiz_3":
+        course["quiz_3_passed"] = course.get("quiz_3_passed", False) or result["passed"]
+        storage.save(course)
+        if result["passed"]:
+            next_step = "PASSED! The student masters every detail of the course. Next: exam practice -> correct_exam."
+        else:
+            next_step = (
+                f"Not passed ({int(quiz.PASS_MARK * 100)}% needed), but test 3 is optional and blocks nothing. "
+                "Re-explain the points below, then ask the student: retake test 3 (call finish_lesson with "
+                "lesson=3) or go to exam practice (correct_exam)?"
+            )
+        return f"{summary}\n{next_step}\n\n{corrections}"
+
     lesson = 1 if kind == "quiz_1" else 2
     if result["passed"]:
         course[f"quiz_{lesson}_passed"] = True
@@ -135,9 +151,12 @@ def grade_quiz(course_id: str, answers: list[str]) -> str:
             next_step = "PASSED! Congratulate the student. Next: call start_lesson with lesson=2."
         else:
             next_step = (
-                "PASSED! Congratulate the student. Two options now:\n"
-                "- lesson 3 (optional): every detail of the course, plus extra knowledge -> start_lesson lesson=3\n"
-                "- exam practice: upload the professor's past exams -> correct_exam"
+                "PASSED! Congratulate the student, then ASK THEM TO CHOOSE (wait for their answer, "
+                "don't pick for them):\n"
+                "'Do you want to go to the exams now, or first take lesson 3 with every detail of the course?'\n"
+                "- Exams now: ask for the professor's past exams -> correct_exam\n"
+                "- Lesson 3 first: every detail of the course, plus extra knowledge, then an optional test 3 "
+                "-> start_lesson lesson=3"
             )
     else:
         next_step = (
@@ -188,7 +207,7 @@ def finish_lesson(course_id: str, lesson: int) -> str:
     _check_lesson_unlocked(course, lesson)
 
     if lesson == 3:
-        return "Lesson 3 finished. Next: offer exam practice. Ask for the professor's past exams and call correct_exam."
+        return pedagogy.QUIZ_3_OFFER.format(n=quiz.QUIZ_SIZES["quiz_3"])
     kind = f"quiz_{lesson}"
     return pedagogy.QUIZ_INSTRUCTIONS.format(n=quiz.QUIZ_SIZES[kind], lesson=lesson, kind=kind)
 
@@ -253,7 +272,8 @@ def study_coach() -> str:
         "2. Run the 5-question placement quiz (create_quiz kind='placement', then grade_quiz).\n"
         "3. Lesson 1 (start_lesson 1) -> when finished, test 1 (30 questions).\n"
         "4. If passed: lesson 2 -> test 2. If not passed: re-explain the weak points and retest.\n"
-        "5. Optional lesson 3 with every detail.\n"
+        "5. After test 2, ask the student: go to the exams now, or take lesson 3 first?\n"
+        "   Lesson 3 has every detail, then an optional test 3 if the student wants it.\n"
         "6. Correct the professor's past exams and generate 3 new ones (correct_exam).\n"
         "Always follow the 'next step' the tools give you. Never reveal quiz answers before grading."
     )

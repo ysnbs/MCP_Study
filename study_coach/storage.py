@@ -20,6 +20,7 @@ def create_course(subject: str, text: str, source_file: str) -> dict:
         "student_level": None,  # "beginner" | "intermediate" | "advanced"
         "quiz_1_passed": False,
         "quiz_2_passed": False,
+        "quiz_3_passed": False,  # optional test after lesson 3
         "pending_quiz": None,  # the quiz the student is answering right now
         "history": [],  # every graded quiz
     }

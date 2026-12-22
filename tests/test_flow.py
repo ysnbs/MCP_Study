@@ -114,3 +114,58 @@ def test_error_message_reaches_the_ai(course_id):
 def test_study_sheet_names_keep_accented_letters(course_id):
     path = server.save_study_sheet(course_id, "Examen corrigé 1", "...")
     assert path.endswith("examen-corrige-1.md")
+
+
+def _reach_lesson_3(course_id):
+    server.set_student_level(course_id, "advanced")
+    for kind in ("quiz_1", "quiz_2"):
+        server.create_quiz(course_id, kind, make_questions(30))
+        server.grade_quiz(course_id, ["A"] * 30)
+
+
+def test_quiz_3_locked_until_quiz_2_passed(course_id):
+    server.set_student_level(course_id, "advanced")
+    with pytest.raises(ToolError, match="Test 3 unlocks"):
+        server.create_quiz(course_id, "quiz_3", make_questions(30))
+
+
+def test_quiz_3_is_optional_and_on_course_details(course_id, tmp_path):
+    _reach_lesson_3(course_id)
+    offer = server.finish_lesson(course_id, 3)
+    assert "OPTIONAL" in offer and "demonstrations" in offer and "ONLY on the uploaded course" in offer
+    assert "correct_exam" in offer  # the student can say no and go to exams
+    # Skipping test 3 does not block exam practice
+    assert "PROFESSOR'S EXAM" in server.correct_exam(course_id, str(tmp_path / "exam.txt"))
+
+
+def test_failing_quiz_3_blocks_nothing(course_id, tmp_path):
+    _reach_lesson_3(course_id)
+    server.create_quiz(course_id, "quiz_3", make_questions(30))
+    result = server.grade_quiz(course_id, ["B"] * 30)
+    assert "optional" in result and "finish_lesson" in result
+    assert storage.load(course_id)["quiz_3_passed"] is False
+    assert "PROFESSOR'S EXAM" in server.correct_exam(course_id, str(tmp_path / "exam.txt"))
+    # Retake and pass
+    server.create_quiz(course_id, "quiz_3", make_questions(30))
+    assert "PASSED" in server.grade_quiz(course_id, ["A"] * 30)
+    assert storage.load(course_id)["quiz_3_passed"] is True
+    assert "quiz_3: 100% (passed)" in server.get_progress(course_id)
+
+
+def test_old_course_files_without_quiz_3_still_work(course_id):
+    _reach_lesson_3(course_id)
+    course = storage.load(course_id)
+    del course["quiz_3_passed"]  # saved before test 3 existed
+    storage.save(course)
+    server.create_quiz(course_id, "quiz_3", make_questions(30))
+    assert "PASSED" in server.grade_quiz(course_id, ["A"] * 30)
+
+
+def test_after_quiz_2_student_chooses_exams_or_lesson_3(course_id):
+    server.set_student_level(course_id, "advanced")
+    server.create_quiz(course_id, "quiz_1", make_questions(30))
+    server.grade_quiz(course_id, ["A"] * 30)
+    server.create_quiz(course_id, "quiz_2", make_questions(30))
+    result = server.grade_quiz(course_id, ["A"] * 30)
+    assert "ASK THEM TO CHOOSE" in result
+    assert "correct_exam" in result and "start_lesson lesson=3" in result
