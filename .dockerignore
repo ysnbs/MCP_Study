@@ -1,0 +1,22 @@
+# Keep the build context small: only server.py and study_coach/ are copied.
+.git
+.gitignore
+.venv
+venv
+__pycache__
+**/__pycache__
+*.pyc
+.pytest_cache
+.claude
+.vscode
+data
+study_sheets
+docs
+tests
+*.pdf
+*.docx
+*.png
+*.jpg
+.env
+*.log
+fly.toml

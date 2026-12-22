@@ -6,6 +6,10 @@ Flow:  upload course -> placement quiz (5 questions) -> lesson 1 (simple) -> tes
 
 The server doesn't call an AI model itself. The AI app connected to it (e.g. Claude Desktop) writes the
 lessons and questions. The server stores the course, enforces the order of the steps, and grades quizzes.
+
+Two ways to run it (see study_coach/settings.py):
+- local (default): started by Claude Desktop/Code on the student's computer, talks over stdio.
+- hosted (STUDY_COACH_HOSTED=1): online over HTTP, every student logs in with GitHub and gets their own data.
 """
 
 import functools
@@ -13,14 +17,57 @@ import re
 import unicodedata
 from pathlib import Path
 
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
 
-from study_coach import pedagogy, quiz, storage, videos
-from study_coach.files import read_document
+from study_coach import pedagogy, quiz, settings, storage, videos
+from study_coach.files import limit_text, read_document
 
-mcp = MCPServer("study-coach")
+
+def _create_server() -> MCPServer:
+    if not settings.HOSTED:
+        return MCPServer("study-coach")
+
+    # Hosted: our server is the OAuth "authorization server"; the login itself is done by GitHub.
+    from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+
+    from study_coach.github_auth import CALLBACK_PATH, CONSENT_PATH, GitHubOAuthProvider
+
+    if not (settings.PUBLIC_URL and settings.GITHUB_CLIENT_ID and settings.GITHUB_CLIENT_SECRET):
+        raise SystemExit("Hosted mode needs PUBLIC_URL, GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (see README).")
+    provider = GitHubOAuthProvider(
+        db_path=settings.DATA_DIR / "auth.sqlite3",
+        public_url=settings.PUBLIC_URL,
+        client_id=settings.GITHUB_CLIENT_ID,
+        client_secret=settings.GITHUB_CLIENT_SECRET,
+    )
+    server = MCPServer(
+        "study-coach",
+        auth_server_provider=provider,
+        auth=AuthSettings(
+            issuer_url=settings.PUBLIC_URL,
+            resource_server_url=f"{settings.PUBLIC_URL}/mcp",
+            validate_token_resource=False,
+            client_registration_options=ClientRegistrationOptions(enabled=True),  # lets claude.ai register itself
+            revocation_options=RevocationOptions(enabled=True),
+        ),
+    )
+    server.custom_route(CONSENT_PATH, methods=["GET", "POST"])(provider.handle_consent)
+    server.custom_route(CALLBACK_PATH, methods=["GET"])(provider.handle_callback)
+    return server
+
+
+mcp = _create_server()
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> PlainTextResponse:
+    """Fly.io checks this to know the server is alive."""
+    return PlainTextResponse("ok")
 
 SHEETS_DIR = Path(__file__).resolve().parent / "study_sheets"
 
@@ -48,14 +95,43 @@ class Question(BaseModel):
     explanation: str = Field(default="", description="Why this answer is right (shown after grading)")
 
 
+# ---------- Who is calling ----------
+
+def _user() -> str:
+    """Local mode has one student. Hosted mode: the GitHub account from the login token (e.g. 'gh-12345')."""
+    if not settings.HOSTED:
+        return storage.LOCAL_USER
+    token = get_access_token()
+    if token is None or not token.subject:
+        raise ValueError("You are not logged in. Reconnect the Study Coach connector and log in with GitHub.")
+    return token.subject
+
+
+def _get_text(file_path: str, text: str, what: str) -> tuple[str, str]:
+    """The course/exam text, either sent by the AI (text) or read from a file on this computer (file_path).
+    Returns (text, source)."""
+    if text.strip():
+        return limit_text(text), "sent by the AI"
+    if not file_path:
+        raise ValueError(f"Send the {what} text: read the file the student gave you and pass its full text.")
+    if settings.HOSTED:
+        raise ValueError(
+            f"This Study Coach runs online, so it can't open files on the student's computer. "
+            f"Read the {what} file yourself (PDF, Word, photo...) and send its full text instead of file_path."
+        )
+    return read_document(file_path), file_path
+
+
 # ---------- 1. Upload the course ----------
 
 @study_tool
-def upload_course(file_path: str, subject: str) -> str:
-    """Load a course file (.pdf, .docx, .txt or .md; scanned PDFs are read with OCR) from the student's computer and start a study plan.
-    file_path must be an absolute path. subject is a short name like 'Linear algebra - chapter 3'."""
-    text = read_document(file_path)
-    course = storage.create_course(subject, text, file_path)
+def upload_course(subject: str, file_path: str = "", course_text: str = "") -> str:
+    """Start a study plan for a course. subject is a short name like 'Linear algebra - chapter 3'.
+    Send the course with course_text: the full text of the file the student attached (read it yourself,
+    including scanned pages). On a local install you can give file_path instead (absolute path to a
+    .pdf, .docx, .txt or .md file; scanned PDFs are read with OCR)."""
+    text, source = _get_text(file_path, course_text, "course")
+    course = storage.create_course(_user(), subject, text, source)
     return (
         f"Course saved. course_id = {course['id']}\n\n"
         "NEXT STEP - PLACEMENT QUIZ: write 5 multiple-choice questions on this course, from easy to hard, "
@@ -68,7 +144,7 @@ def upload_course(file_path: str, subject: str) -> str:
 @study_tool
 def list_courses() -> str:
     """List all uploaded courses and their progress."""
-    courses = storage.list_all()
+    courses = storage.list_all(_user())
     if not courses:
         return "No courses yet. Ask the student for a course file and call upload_course."
     return "\n".join(f"- {c['id']}: {c['subject']} -> {_progress_line(c)}" for c in courses)
@@ -81,7 +157,7 @@ def create_quiz(course_id: str, kind: str, questions: list[Question]) -> str:
     """Save a quiz and get the version to show the student (without answers).
     kind: 'placement' (5 questions), 'quiz_1' (30 questions, after lesson 1), 'quiz_2' (30 questions, after lesson 2)
     or 'quiz_3' (30 questions, optional, after lesson 3: the course's demonstrations and details)."""
-    course = storage.load(course_id)
+    course = storage.load(_user(), course_id)
     data = [q.model_dump() for q in questions]
     quiz.validate_questions(kind, data)
 
@@ -93,7 +169,7 @@ def create_quiz(course_id: str, kind: str, questions: list[Question]) -> str:
         raise ValueError("Test 3 unlocks with lesson 3, after the student passes quiz_2.")
 
     course["pending_quiz"] = {"kind": kind, "questions": data}
-    storage.save(course)
+    storage.save(_user(), course)
     return (
         "Show the student this quiz exactly as written. Ask them to answer with letters "
         "(e.g. '1A 2C 3?'), then call grade_quiz.\n\n" + quiz.format_for_student(data)
@@ -104,7 +180,7 @@ def create_quiz(course_id: str, kind: str, questions: list[Question]) -> str:
 def grade_quiz(course_id: str, answers: list[str]) -> str:
     """Grade the student's answers to the current quiz. answers is one letter per question, in order;
     use '?' for a question the student skipped."""
-    course = storage.load(course_id)
+    course = storage.load(_user(), course_id)
     pending = course["pending_quiz"]
     if not pending:
         raise ValueError("There is no quiz waiting for answers. Create one with create_quiz first.")
@@ -128,12 +204,12 @@ def grade_quiz(course_id: str, answers: list[str]) -> str:
         else:
             course["student_level"] = level
             next_step = f"Student level set to '{level}'. Next: call start_lesson with lesson=1."
-        storage.save(course)
+        storage.save(_user(), course)
         return f"{summary}\n{next_step}\n\n{corrections}"
 
     if kind == "quiz_3":
         course["quiz_3_passed"] = course.get("quiz_3_passed", False) or result["passed"]
-        storage.save(course)
+        storage.save(_user(), course)
         if result["passed"]:
             next_step = "PASSED! The student masters every detail of the course. Next: exam practice -> correct_exam."
         else:
@@ -163,7 +239,7 @@ def grade_quiz(course_id: str, answers: list[str]) -> str:
             f"Not passed yet (you need {int(quiz.PASS_MARK * 100)}%). Re-explain the points below simply, "
             f"then call finish_lesson with lesson={lesson} to get a new test."
         )
-    storage.save(course)
+    storage.save(_user(), course)
     return f"{summary}\n{next_step}\n\n{corrections}"
 
 
@@ -174,9 +250,9 @@ def set_student_level(course_id: str, level: str) -> str:
     level = level.strip().lower()
     if level not in pedagogy.LEVEL_ADAPTATION:
         raise ValueError("level must be 'beginner', 'intermediate' or 'advanced'.")
-    course = storage.load(course_id)
+    course = storage.load(_user(), course_id)
     course["student_level"] = level
-    storage.save(course)
+    storage.save(_user(), course)
     return f"Level set to '{level}'. Next: call start_lesson with lesson=1."
 
 
@@ -186,7 +262,7 @@ def set_student_level(course_id: str, level: str) -> str:
 def start_lesson(course_id: str, lesson: int) -> str:
     """Get everything needed to teach lesson 1 (simple), 2 (detailed) or 3 (every detail, optional):
     teaching instructions, the course text and free resources."""
-    course = storage.load(course_id)
+    course = storage.load(_user(), course_id)
     _check_lesson_unlocked(course, lesson)
 
     return (
@@ -203,7 +279,7 @@ def start_lesson(course_id: str, lesson: int) -> str:
 @study_tool
 def finish_lesson(course_id: str, lesson: int) -> str:
     """Call this when the student says they have finished a lesson. Returns what to do next (usually a test)."""
-    course = storage.load(course_id)
+    course = storage.load(_user(), course_id)
     _check_lesson_unlocked(course, lesson)
 
     if lesson == 3:
@@ -224,13 +300,14 @@ def find_learning_resources(topic: str, lesson: int = 1) -> str:
 # ---------- 4. Past exams ----------
 
 @study_tool
-def correct_exam(course_id: str, file_path: str) -> str:
-    """Load one of the professor's past exams (.pdf, .docx, .txt or .md; scanned PDFs are read with OCR) to correct it and generate 3 new exams.
-    Only available after the student passes quiz_2."""
-    course = storage.load(course_id)
+def correct_exam(course_id: str, file_path: str = "", exam_text: str = "") -> str:
+    """Correct one of the professor's past exams and generate 3 new exams. Only available after the student passes quiz_2.
+    Send the exam with exam_text: the full text of the file the student attached (read it yourself).
+    On a local install you can give file_path instead (.pdf, .docx, .txt or .md; scanned PDFs are read with OCR)."""
+    course = storage.load(_user(), course_id)
     if not course["quiz_2_passed"]:
         raise ValueError("Exam practice unlocks after the student passes quiz_2.")
-    exam_text = read_document(file_path)
+    exam_text, _ = _get_text(file_path, exam_text, "exam")
     return (
         f"{pedagogy.EXAM_INSTRUCTIONS}\n\n"
         f"=== PROFESSOR'S EXAM ===\n{exam_text}\n\n"
@@ -241,7 +318,13 @@ def correct_exam(course_id: str, file_path: str) -> str:
 @study_tool
 def save_study_sheet(course_id: str, title: str, content: str) -> str:
     """Save a lesson summary, a corrected exam or a generated exam as a Markdown file the student can keep."""
-    course = storage.load(course_id)
+    course = storage.load(_user(), course_id)
+    if settings.HOSTED:
+        # Online, a file saved on the server would be useless to the student: they need it on their side.
+        return (
+            "This Study Coach runs online, so it can't save files on the student's computer. "
+            f"Give the student '{title}' as a document or Markdown file they can download, with this content."
+        )
     folder = SHEETS_DIR / _slug(course["subject"])
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{_slug(title)}.md"
@@ -249,12 +332,19 @@ def save_study_sheet(course_id: str, title: str, content: str) -> str:
     return f"Saved to {path}"
 
 
+@study_tool
+def delete_my_course(course_id: str) -> str:
+    """Delete a course and all its progress for good. Only when the student clearly asks for it."""
+    storage.delete(_user(), course_id)
+    return f"Course {course_id} and its progress were deleted."
+
+
 # ---------- Progress ----------
 
 @study_tool
 def get_progress(course_id: str) -> str:
     """Show where the student is in the study plan and their quiz scores."""
-    course = storage.load(course_id)
+    course = storage.load(_user(), course_id)
     scores = "\n".join(
         f"- {h['kind']}: {h['percent']}%" + _pass_label(h) for h in course["history"]
     ) or "- no quizzes yet"
@@ -268,7 +358,7 @@ def study_coach() -> str:
     """Start a study session with the exam coach."""
     return (
         "You are a patient, encouraging exam coach. Follow this plan using the study-coach tools:\n"
-        "1. Ask for the course file path and subject, then call upload_course.\n"
+        "1. Ask the student for their course (an attached file, or its path on a local install) and its subject, then call upload_course.\n"
         "2. Run the 5-question placement quiz (create_quiz kind='placement', then grade_quiz).\n"
         "3. Lesson 1 (start_lesson 1) -> when finished, test 1 (30 questions).\n"
         "4. If passed: lesson 2 -> test 2. If not passed: re-explain the weak points and retest.\n"
@@ -339,4 +429,16 @@ def _slug(text: str) -> str:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    if settings.HOSTED:
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        public_host = settings.PUBLIC_URL.split("://", 1)[-1]
+        mcp.run(
+            transport="streamable-http",
+            host="0.0.0.0",
+            port=settings.PORT,
+            stateless_http=True,  # no session kept in memory: ready for more than one machine later
+            transport_security=TransportSecuritySettings(allowed_hosts=[public_host, f"localhost:{settings.PORT}"]),
+        )
+    else:
+        mcp.run()  # stdio, started by Claude Desktop / Claude Code

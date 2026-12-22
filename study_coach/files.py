@@ -7,8 +7,6 @@ import contextlib
 import sys
 from pathlib import Path
 
-from pypdf import PdfReader
-
 MAX_CHARS = 80_000  # keep the text small enough for the AI to read in one go
 MIN_PAGE_CHARS = 20  # a PDF page with less text than this is probably a scan
 MAX_OCR_PAGES = 30  # OCR takes ~1-3 seconds per page, so we stop after this many
@@ -36,6 +34,12 @@ def read_document(file_path: str) -> str:
     text = text.strip()
     if not text:
         raise ValueError("No text found in this file (it may be empty, or a scan that is too blurry to read).")
+    return limit_text(text)
+
+
+def limit_text(text: str) -> str:
+    """Cut very long texts so the AI can still read everything in one go."""
+    text = text.strip()
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "\n\n[... text cut because the file is very long ...]"
     return text
@@ -57,6 +61,8 @@ def _read_text_file(path: Path) -> str:
 
 def _read_pdf(path: Path) -> str:
     """Read the text layer of each page; pages without text (scans) go through OCR."""
+    from pypdf import PdfReader  # imported here: the hosted server never reads PDFs itself
+
     pages = [page.extract_text() or "" for page in PdfReader(path).pages]
     scanned = [i for i, page_text in enumerate(pages) if len(page_text.strip()) < MIN_PAGE_CHARS]
 

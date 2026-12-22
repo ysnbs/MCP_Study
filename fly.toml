@@ -1,0 +1,42 @@
+# Fly.io config for Study Coach (hosted mode).
+# Secrets are NOT set here. Set them once with:
+#   fly secrets set PUBLIC_URL=https://<app>.fly.dev GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=...
+
+app = "study-coach-CHANGE-ME"   # must be unique on Fly
+primary_region = "cdg"          # Paris; pick the region nearest you (fly platform regions)
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Non-secret settings only. STUDY_COACH_HOSTED, STUDY_COACH_DATA and PORT
+  # are already set in the Dockerfile.
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"   # idle Machine is suspended (needs memory <= 2GB)
+  auto_start_machines = true       # woken by the next request
+  min_machines_running = 0         # costs nothing while idle
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 20
+    hard_limit = 50
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"
+
+# Volume for the student's data. Create it first:
+#   fly volumes create study_data --size 1 --region cdg
+[[mounts]]
+  source = "study_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"   # "256mb" is the fallback for the $1 free plan

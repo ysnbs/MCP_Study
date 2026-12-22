@@ -20,7 +20,7 @@ def course_id(tmp_path, monkeypatch):
     course_file.write_text("Photosynthesis turns light into chemical energy.", encoding="utf-8")
     exam_file = tmp_path / "exam.txt"
     exam_file.write_text("Exercise 1: explain photosynthesis.", encoding="utf-8")
-    result = server.upload_course(str(course_file), "Biology")
+    result = server.upload_course("Biology", file_path=str(course_file))
     return result.split("course_id = ")[1].split("\n")[0]
 
 
@@ -143,20 +143,20 @@ def test_failing_quiz_3_blocks_nothing(course_id, tmp_path):
     server.create_quiz(course_id, "quiz_3", make_questions(30))
     result = server.grade_quiz(course_id, ["B"] * 30)
     assert "optional" in result and "finish_lesson" in result
-    assert storage.load(course_id)["quiz_3_passed"] is False
+    assert storage.load(storage.LOCAL_USER, course_id)["quiz_3_passed"] is False
     assert "PROFESSOR'S EXAM" in server.correct_exam(course_id, str(tmp_path / "exam.txt"))
     # Retake and pass
     server.create_quiz(course_id, "quiz_3", make_questions(30))
     assert "PASSED" in server.grade_quiz(course_id, ["A"] * 30)
-    assert storage.load(course_id)["quiz_3_passed"] is True
+    assert storage.load(storage.LOCAL_USER, course_id)["quiz_3_passed"] is True
     assert "quiz_3: 100% (passed)" in server.get_progress(course_id)
 
 
 def test_old_course_files_without_quiz_3_still_work(course_id):
     _reach_lesson_3(course_id)
-    course = storage.load(course_id)
+    course = storage.load(storage.LOCAL_USER, course_id)
     del course["quiz_3_passed"]  # saved before test 3 existed
-    storage.save(course)
+    storage.save(storage.LOCAL_USER, course)
     server.create_quiz(course_id, "quiz_3", make_questions(30))
     assert "PASSED" in server.grade_quiz(course_id, ["A"] * 30)
 

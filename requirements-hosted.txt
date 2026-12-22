@@ -1,0 +1,2 @@
+mcp>=2.3,<3             # brings pydantic, starlette, uvicorn, httpx2
+yt-dlp>=2025.1.1        # real YouTube search, no API key
