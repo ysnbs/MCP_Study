@@ -2,8 +2,8 @@
 # Secrets are NOT set here. Set them once with:
 #   fly secrets set PUBLIC_URL=https://<app>.fly.dev GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=...
 
-app = "study-coach-CHANGE-ME"   # must be unique on Fly
-primary_region = "cdg"          # Paris; pick the region nearest you (fly platform regions)
+app = "study-coach-mcp-7k3q"    # must be unique on Fly
+primary_region = "fra"          # Frankfurt; pick the region nearest you (fly platform regions)
 
 [build]
   dockerfile = "Dockerfile"
@@ -32,7 +32,7 @@ primary_region = "cdg"          # Paris; pick the region nearest you (fly platfo
     path = "/health"
 
 # Volume for the student's data. Create it first:
-#   fly volumes create study_data --size 1 --region cdg
+#   fly volumes create study_data --size 1 --region fra
 [[mounts]]
   source = "study_data"
   destination = "/data"

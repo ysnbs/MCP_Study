@@ -170,7 +170,7 @@ Locally there's no database, no API key and no system program to install: `pip i
 
 ### Online
 
-1. In Claude, open **Settings → Connectors → Add custom connector**. Paste the server URL, for example `https://<app-name>.fly.dev/mcp`.
+1. In Claude, open **Settings → Connectors → Add custom connector**. Paste the server URL: **`https://study-coach-mcp-7k3q.fly.dev/mcp`** (the live server), or your own if you deploy one.
 2. Click **Connect**, click **Allow** on the Study Coach page, and log in with GitHub.
 3. In a chat, attach your course (PDF, Word, even photos of pages) and say *"Help me study this course"*.
 
@@ -249,7 +249,7 @@ Fly's free plan includes $5 of usage a month once a card is added. This server n
 1. **Pick a name** and put it in `fly.toml` (`app = "..."`). Then create the app and its disk:
    ```bash
    fly apps create <app-name>
-   fly volumes create study_data --size 1 --region cdg
+   fly volumes create study_data --size 1 --region fra
    ```
 2. **Create a GitHub OAuth App** (GitHub → Settings → Developer settings → OAuth Apps → New):
    - Homepage URL: `https://<app-name>.fly.dev`
